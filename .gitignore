@@ -1,0 +1,13 @@
+# Python environment (recreate with: python3 -m venv .venv && .venv/bin/pip install playwright && .venv/bin/python -m playwright install chromium)
+.venv/
+__pycache__/
+
+# Downloaded sources used by scripts/extract_assets.py (see README)
+site_src/
+arxiv_src/
+
+# Build outputs (regenerate with build.py)
+poster.pdf
+poster_preview.png
+
+.DS_Store

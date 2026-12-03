@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>MilliVid — NeurIPS 2026 Poster</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="poster">
+      <!-- ============================ Header ============================ -->
+      <header class="header">
+        <img class="logo logo-srg" src="assets/logos/srg.svg" alt="Scene Representation Group" />
+        <div class="header-text">
+          <h1 class="title">
+            MilliVid: Hierarchical Latents for Long-Range Consistency in Video Generation
+          </h1>
+          <div class="authors">
+            Ishaan Preetam Chandratreya<sup>*1</sup>, David Charatan<sup>*1</sup>, Basile Van
+            Hoorick<sup>2</sup>, Sergey Zakharov<sup>2</sup>, Vitor Guizilini<sup>2</sup>, Phillip
+            Isola<sup>1</sup>, Vincent Sitzmann<sup>1</sup>
+          </div>
+          <div class="affiliations">
+            <span><sup>1</sup>Massachusetts Institute of Technology</span>
+            <span><sup>2</sup>Toyota Research Institute</span>
+            <span><sup>*</sup>Equal contribution; order decided by coin flip</span>
+          </div>
+          <div class="url">davidcharatan.com/millivid</div>
+        </div>
+        <img class="logo logo-mit" src="assets/logos/mit.svg" alt="MIT" />
+      </header>
+
+      <main class="columns">
+        <!-- ========================= Left column ========================= -->
+        <section class="column">
+          <div class="tldr">
+            <span class="tldr-label">TL;DR:</span> We present <b class="lead">MilliVid</b>, a long-memory autoregressive
+            framework for video generation. A hierarchical latent space and coarse-to-fine rollout
+            let it stay consistent many times longer than a conventional diffusion model under the
+            same token budget.
+          </div>
+
+          <h2>Motivation: Cheap, Long Video Memory</h2>
+          <p>
+            <b class="lead">We want to let video models remember generated content for longer.</b>
+            However, remembering content by increasing context length is very
+            expensive. Consider <b>one minute of 720p, 30&nbsp;fps video</b>, encoded with
+            <b>Wan 2.2</b> latents:
+          </p>
+
+          <div class="math">
+            <div class="math-row">
+              <div class="math-term">
+                <div class="math-num">1,280 × 704</div>
+                <div class="math-cap">pixels per frame<br />(Wan 2.2 TI2V-5B 720p)</div>
+              </div>
+              <div class="math-op">→</div>
+              <div class="math-term">
+                <div class="math-num">40 × 22 = 880</div>
+                <div class="math-cap">tokens per latent frame<br />(16× spatial VAE, 2×2 patches)</div>
+              </div>
+            </div>
+            <div class="math-row">
+              <div class="math-term">
+                <div class="math-num">60 s × 30 fps = 1,800</div>
+                <div class="math-cap">frames</div>
+              </div>
+              <div class="math-op">→</div>
+              <div class="math-term">
+                <div class="math-num">451</div>
+                <div class="math-cap">latent frames<br />(4× temporal VAE)</div>
+              </div>
+            </div>
+            <div class="math-result">
+              <span>451 × 880 ≈</span>
+              <span class="math-big">397,000 tokens</span>
+            </div>
+            <div class="math-compare">
+              <div class="bar-row">
+                <div class="bar-label">Wan 2.2 default<br /><span>121 frames (5 s)</span></div>
+                <div class="bar-track"><div class="bar bar-small" style="width: 6.87%"></div></div>
+                <div class="bar-value">27,280</div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-label">One minute<br /><span>1,800 frames</span></div>
+                <div class="bar-track"><div class="bar bar-big" style="width: 100%"></div></div>
+                <div class="bar-value">396,880</div>
+              </div>
+            </div>
+          </div>
+          <p>
+            To keep sequence length in check, video models commonly use a fixed-length rolling
+            context window. When frames exit the context window, their content is forgotten. This
+            begs the question: given the same sequence length budget, can we do better?
+          </p>
+
+          <h2>LoopCraft Dataset</h2>
+          <p>A good dataset for testing video generation memory requires the following:</p>
+          <div class="dataset">
+            <div class="dataset-text">
+              <ul class="bullets">
+                <li><b>Long videos:</b> hundreds of frames or more</li>
+                <li><b>Scale:</b> enough videos to train a generative model</li>
+                <li><b>Revisits:</b> content that exits and later re-enters the frame</li>
+                <li><b>Conditioning:</b> actions that can be used to force revisits</li>
+              </ul>
+              <p>
+                LoopCraft contains 200,000 Minecraft videos rendered with MineRL, each 1,024 frames
+                at 256×256, with action and pose labels. The agent runs forward and makes random 90°
+                turns. The agent is slightly biased towards making pairs and quartets of turns, which makes
+                revisits frequent.
+              </p>
+              <p>
+                The 1,000-video test set uses trajectories whose last 768 frames overlap heavily
+                with the 256-frame context.
+              </p>
+            </div>
+            <figure class="trajectory">
+              <img src="assets/trajectory.svg" alt="Top-down trajectory" />
+              <figcaption>
+                <span class="swatch" style="background: var(--ctx)"></span>Context
+                <span class="swatch" style="background: var(--gen)"></span>Rollout
+              </figcaption>
+            </figure>
+          </div>
+          <div class="filmstrips" id="filmstrips"></div>
+        </section>
+
+        <!-- ======================== Middle column ======================== -->
+        <section class="column">
+          <h2>Hierarchical Autoencoder</h2>
+          <p>
+            <b>Method:</b> Each frame is encoded into a hierarchy of latents. Level <i>ℓ</i> is a grid of
+            <span style="white-space: nowrap"><i>H</i>/2<sup><i>ℓ</i></sup>&nbsp;×&nbsp;<i>W</i>/2<sup><i>ℓ</i></sup></span>
+            tokens. During training, a random level is kept and the others are
+            zeroed out. Thus, each level can be decoded independently without access to the other
+            levels’ tokens.
+          </p>
+
+          <figure class="ae-pipe" id="ae-pipe">
+            <div class="ae-stage">
+              <div class="ae-head">Input</div>
+              <div class="ae-body">
+                <img class="ae-img" style="width: 200px" src="assets/autoencoder/002-032_f0676/gt.png" alt="" />
+              </div>
+            </div>
+            <div class="ae-conn"><div class="ae-arrow"></div><div class="ae-op">Rescale</div></div>
+            <div class="ae-stage">
+              <div class="ae-head">Image Pyramid</div>
+              <div class="ae-body ae-pyramid" data-pyramid="assets/autoencoder/002-032_f0676/gt.png"></div>
+            </div>
+            <div class="ae-conn"><div class="ae-arrow"></div><div class="ae-op">Patchify &amp; Encode</div></div>
+            <div class="ae-stage">
+              <div class="ae-head">Hierarchical Tokens</div>
+              <div class="ae-body ae-pyramid" data-tokens="all"></div>
+            </div>
+            <div class="ae-conn"><div class="ae-arrow"></div><div class="ae-op">Zero Out Other Levels</div></div>
+            <div class="ae-stage">
+              <div class="ae-head">Single Level</div>
+              <div class="ae-body ae-pyramid" data-tokens="2"></div>
+            </div>
+            <div class="ae-conn"><div class="ae-arrow"></div><div class="ae-op">Decode</div></div>
+            <div class="ae-stage">
+              <div class="ae-head">Reconstruction</div>
+              <div class="ae-body ae-pyramid" data-pyramid="assets/autoencoder/002-032_f0676/loopcraft_autoencoder_level2.png"></div>
+            </div>
+          </figure>
+
+          <p>
+            <b>Result:</b> Coarse levels encode overall scene structure; fine levels progressively add texture.
+            Mean&#8209;pooled latents fail to capture sharp scene structure
+            at high compression.
+          </p>
+
+          <figure class="ae-results" id="ae-results"></figure>
+
+          <h2>Coarse-to-Fine Rollout</h2>
+          <p>
+            The diffusion model first generates many frames at the coarsest level, then refines
+            them level by level. Each refinement step conditions on the most recent
+            <b>fine</b> frame and on <b>coarse future</b> frames, so super-resolution and temporal
+            rollout never become inconsistent with each other. Every step uses the same number of
+            tokens, which makes stacking random steps into a single training batch straightforward.
+          </p>
+
+          <figure class="rollout" id="rollout"></figure>
+        </section>
+
+        <!-- ========================= Right column ======================== -->
+        <section class="column">
+          <h2>Results</h2>
+          <p>
+            Each model sees up to 256 context frames (as many as its architecture supports), then rolls
+            out 768 frames given ground-truth actions.
+          </p>
+          <figure class="qual" id="qual" data-video="003_913"></figure>
+
+          <h2>Baselines</h2>
+          <ul class="bullets">
+            <li>
+              <b class="c-framepack">FramePack</b> gives older context frames fewer tokens, exactly
+              matching our per-frame context allocation, but always denoises full-resolution
+              frames.
+            </li>
+            <li>
+              <b class="c-fullres">Full-Res. Rollout</b> denoises full-resolution frames given a
+              rolling window of full-resolution context. This is the typical approach to generating
+              long videos.
+            </li>
+          </ul>
+          <p>All models use the same (approximate) sequence length budget!</p>
+
+          <h2>Quality vs. Consistency</h2>
+          <figure class="qc" id="qc">
+            <div class="qc-panel">
+              <div class="qc-title">Consistency (LPIPS ↓)</div>
+              <div class="qc-plot" data-metric="lpips"></div>
+            </div>
+            <div class="qc-panel">
+              <div class="qc-title">Quality (FVD ↓)</div>
+              <div class="qc-plot" data-metric="fvd"></div>
+            </div>
+            <div class="qc-xlabel">Frames generated since context</div>
+            <div class="qc-legend">
+              <span><i class="line" style="background: var(--c-millivid)"></i>MilliVid (Ours)</span>
+              <span><i class="line" style="background: var(--c-framepack)"></i>FramePack</span>
+              <span><i class="line" style="background: var(--c-fullres)"></i>Full-Res. Rollout</span>
+            </div>
+          </figure>
+        </section>
+      </main>
+    </div>
+
+    <script src="data/quality_consistency.js"></script>
+    <script src="data/millivid_rollout.js"></script>
+    <script src="poster.js"></script>
+  </body>
+</html>

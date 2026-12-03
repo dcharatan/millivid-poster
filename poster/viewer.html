@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>MilliVid poster — real-size viewer</title>
+    <style>
+      /* Shows poster/index.html at physical size (1 cm on screen = 1 cm printed)
+       * on a 14-inch MacBook Pro (3024 px panel at 254 ppi = 30.24 cm wide).
+       * Drag, scroll, or use the arrow keys to pan. Check the 10 cm ruler with a
+       * real ruler; adjust with [ and ] if your display scaling differs. */
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #3a3a3a;
+        font-family: -apple-system, system-ui, sans-serif;
+      }
+      #stage {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        cursor: grab;
+      }
+      #stage.dragging {
+        cursor: grabbing;
+      }
+      #paper {
+        position: absolute;
+        left: 0;
+        top: 0;
+        transform-origin: 0 0;
+        box-shadow: 0 0 40px rgba(0, 0, 0, 0.5);
+      }
+      #paper iframe {
+        display: block;
+        border: 0;
+        width: 5291px;
+        height: 3402px;
+      }
+      /* Captures pointer/wheel events so they don't disappear into the iframe. */
+      #shield {
+        position: absolute;
+        inset: 0;
+      }
+      #minimap {
+        position: fixed;
+        right: 16px;
+        bottom: 16px;
+        width: 260px;
+        border: 2px solid #fff;
+        background: #fff;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        opacity: 0.92;
+      }
+      #minimap img {
+        display: block;
+        width: 100%;
+      }
+      #view {
+        position: absolute;
+        border: 2px solid #ff3b30;
+        background: rgba(255, 59, 48, 0.12);
+        pointer-events: none;
+      }
+      #hud {
+        position: fixed;
+        left: 16px;
+        bottom: 16px;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.65);
+        padding: 10px 14px;
+        border-radius: 8px;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      #hud kbd {
+        background: #555;
+        border-radius: 3px;
+        padding: 0 5px;
+        font-family: inherit;
+      }
+      #ruler {
+        position: fixed;
+        left: 16px;
+        top: 16px;
+        height: 22px;
+        background: repeating-linear-gradient(
+          to right,
+          #ffcc00 0,
+          #ffcc00 calc(var(--cm) - 1px),
+          #000 calc(var(--cm) - 1px),
+          #000 var(--cm)
+        );
+        border: 1px solid #000;
+        color: #000;
+        font-size: 12px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <div id="paper">
+        <iframe src="index.html" scrolling="no"></iframe>
+        <div id="shield"></div>
+      </div>
+    </div>
+
+    <div id="ruler">10 cm</div>
+
+    <div id="minimap">
+      <img src="../poster_preview.png" alt="" />
+      <div id="view"></div>
+    </div>
+
+    <div id="hud">
+      <div id="scale-info"></div>
+      <div>
+        <kbd>F</kbd> full screen · drag / scroll / arrows to pan · click minimap to jump
+      </div>
+      <div>
+        <kbd>[</kbd> <kbd>]</kbd> calibrate · <kbd>0</kbd> reset · <kbd>R</kbd> ruler ·
+        <kbd>H</kbd> hide help
+      </div>
+    </div>
+
+    <script>
+      const POSTER_W_CM = 140;
+      const POSTER_H_CM = 90;
+      const POSTER_W_PX = 5291; // CSS px the poster is laid out in (96 px/in)
+      const POSTER_H_PX = 3402;
+      const PANEL_W_CM = 30.24; // 14" MacBook Pro: 3024 px at 254 ppi
+
+      const stage = document.getElementById("stage");
+      const paper = document.getElementById("paper");
+      const view = document.getElementById("view");
+      const minimap = document.getElementById("minimap");
+      const ruler = document.getElementById("ruler");
+      const info = document.getElementById("scale-info");
+
+      // Screen CSS px per physical cm. screen.width is the display's "looks like"
+      // width (1512 at the default scaling), so this follows macOS display
+      // scaling. Calibration multiplies it for anything else (e.g. Safari zoom).
+      const STORE = "millivid-viewer-calibration";
+      let calibration = parseFloat(localStorage.getItem(STORE)) || 1;
+      const screenPxPerCm = () => (screen.width / PANEL_W_CM) * calibration;
+      const scale = () => (screenPxPerCm() * POSTER_W_CM) / POSTER_W_PX;
+
+      let x = 0;
+      let y = 0;
+
+      function clamp() {
+        const s = scale();
+        const w = POSTER_W_PX * s;
+        const h = POSTER_H_PX * s;
+        const vw = stage.clientWidth;
+        const vh = stage.clientHeight;
+        x = w <= vw ? (vw - w) / 2 : Math.min(0, Math.max(vw - w, x));
+        y = h <= vh ? (vh - h) / 2 : Math.min(0, Math.max(vh - h, y));
+      }
+
+      function render() {
+        clamp();
+        const s = scale();
+        paper.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+
+        const cm = screenPxPerCm();
+        ruler.style.setProperty("--cm", `${cm}px`);
+        ruler.style.width = `${cm * 10}px`;
+
+        // Visible region, in poster fractions, drawn on the minimap.
+        const w = POSTER_W_PX * s;
+        const h = POSTER_H_PX * s;
+        const mw = minimap.clientWidth;
+        const mh = (mw * POSTER_H_CM) / POSTER_W_CM;
+        const fx = Math.max(0, -x / w);
+        const fy = Math.max(0, -y / h);
+        view.style.left = `${fx * mw}px`;
+        view.style.top = `${fy * mh}px`;
+        view.style.width = `${Math.min(1, stage.clientWidth / w) * mw}px`;
+        view.style.height = `${Math.min(1, stage.clientHeight / h) * mh}px`;
+
+        const visW = Math.min(POSTER_W_CM, stage.clientWidth / cm);
+        const visH = Math.min(POSTER_H_CM, stage.clientHeight / cm);
+        info.textContent =
+          `Real size: ${cm.toFixed(1)} screen px per cm · showing ${visW.toFixed(1)} × ` +
+          `${visH.toFixed(1)} cm of 140 × 90 cm · calibration ${(calibration * 100).toFixed(1)}%`;
+      }
+
+      // Start at the top-left corner of the poster.
+      function home() {
+        x = 0;
+        y = 0;
+        render();
+      }
+
+      // Drag to pan.
+      let drag = null;
+      stage.addEventListener("pointerdown", (e) => {
+        drag = { px: e.clientX, py: e.clientY, x, y };
+        stage.classList.add("dragging");
+        stage.setPointerCapture(e.pointerId);
+      });
+      stage.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        x = drag.x + (e.clientX - drag.px);
+        y = drag.y + (e.clientY - drag.py);
+        render();
+      });
+      stage.addEventListener("pointerup", () => {
+        drag = null;
+        stage.classList.remove("dragging");
+      });
+
+      // Trackpad / wheel to pan.
+      stage.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          x -= e.deltaX;
+          y -= e.deltaY;
+          render();
+        },
+        { passive: false },
+      );
+
+      // Click the minimap to centre the view there.
+      minimap.addEventListener("click", (e) => {
+        const r = minimap.getBoundingClientRect();
+        const s = scale();
+        const fx = (e.clientX - r.left) / r.width;
+        const fy = (e.clientY - r.top) / ((r.width * POSTER_H_CM) / POSTER_W_CM);
+        x = stage.clientWidth / 2 - fx * POSTER_W_PX * s;
+        y = stage.clientHeight / 2 - fy * POSTER_H_PX * s;
+        render();
+      });
+
+      document.addEventListener("keydown", (e) => {
+        const step = e.shiftKey ? 600 : 150;
+        switch (e.key) {
+          case "ArrowLeft": x += step; break;
+          case "ArrowRight": x -= step; break;
+          case "ArrowUp": y += step; break;
+          case "ArrowDown": y -= step; break;
+          case "f":
+          case "F":
+            if (document.fullscreenElement) document.exitFullscreen();
+            else document.documentElement.requestFullscreen();
+            return;
+          case "[": calibration /= 1.005; break;
+          case "]": calibration *= 1.005; break;
+          case "0": calibration = 1; break;
+          case "r":
+          case "R": ruler.classList.toggle("hidden"); return;
+          case "h":
+          case "H": document.getElementById("hud").classList.toggle("hidden"); return;
+          default: return;
+        }
+        e.preventDefault();
+        localStorage.setItem(STORE, String(calibration));
+        render();
+      });
+
+      window.addEventListener("resize", render);
+      home();
+    </script>
+  </body>
+</html>
